@@ -10,6 +10,7 @@ import threading
 import time
 from collections import deque
 from multiprocessing.connection import Client, Listener
+from pathlib import Path
 from statistics import mean
 from typing import TYPE_CHECKING
 
@@ -189,10 +190,16 @@ class UP:
     if sudo_read(path) != str(int(on)):
       sudo_write(int(on), path)
 
-  def set_aux_host(self, timeout: float | None = 10) -> None:
-    # dfp: the UP is the USB host on the aux port, which also powers it. this can hang if the DUT is in a bad state
-    subprocess.run(["sudo", "tee", "/sys/class/dual_role_usb/otg_default/mode"], input="dfp", text=True,
-                   stdout=subprocess.DEVNULL, timeout=timeout, check=True)
+  def set_aux_host(self, timeout: float = 10) -> None:
+    """The UP is the USB host on the aux port, and powers it."""
+    # a DUT that's off or a sink makes it the host. don't write dual_role_usb's mode while it is: a write as the port
+    # attaches never returns, takes the file with it, and only a reboot of the UP brings them back
+    st = time.monotonic()
+    while (role := Path("/sys/class/usbpd/usbpd0/current_dr").read_text().strip()) != "dfp":
+      if time.monotonic() - st > timeout:
+        raise TimeoutError(f"the UP isn't the USB host on the aux port, its role is {role}")
+      time.sleep(0.05)
+    self.set_aux_power(True)
 
   # *** SBU lines ***
 

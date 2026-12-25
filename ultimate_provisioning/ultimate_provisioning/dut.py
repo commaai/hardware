@@ -260,7 +260,9 @@ class DUT:
   def _off(self, timeout: float = 15) -> None:
     """Off until it has reset. A DUT in QDL stays on USB for seconds after its power is cut, and one powered again
     before it's gone keeps its Sahara state, which once in error ("please reboot the device") fails every flash."""
-    self.off()
+    self.up.set_obd_c_power(False)
+    self.up.set_aux_host()  # also if a running DUT had made itself the host. changing the role powers the port again
+    self.up.set_aux_power(False)
     st = time.monotonic()
     while (in_qdl() or gadget_serial()) and time.monotonic() - st < timeout:
       time.sleep(0.1)
@@ -282,7 +284,7 @@ class DUT:
 
   def boot(self, timeout: float = 120, tries: int = 3) -> None:
     """Power cycle it, with the UP as its USB host, and wait until it's up."""
-    # the DUT occasionally lands in QDL or doesn't come up, e.g. when coming from QDL or with the aux port in ufp mode
+    # the DUT occasionally lands in QDL or doesn't come up, e.g. when coming from QDL
     for i in range(tries):
       self.power_cycle()
       self.up.set_aux_host()
@@ -302,7 +304,6 @@ class DUT:
       self._off()
       # powered from the aux port alone, with the UP as its host, the DUT boots into QDL. a comma 3X boots normally
       # if OBD-C comes on before it's there, so wait for it, then power OBD-C too
-      self.up.set_aux_power(True)
       self.up.set_aux_host()
       st = time.monotonic()
       while not in_qdl() and time.monotonic() - st < 10:
