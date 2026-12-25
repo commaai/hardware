@@ -43,7 +43,8 @@ exit "$rc"
 CLEANUP_TIMEOUT = STOP_TIMEOUT + 30
 QDL_STUCK = 10  # how long a booting DUT can be in QDL
 OBD_C_MIN_V = 10  # the OBD-C supply is ~15 V when on
-POWER_OFF = 3.0  # how long the DUT stays off after it is gone from USB: with 1 s, its next boot after a flash often lands in QDL
+POWER_OFF = 3.0  # how long the DUT stays off after it is gone from USB and drained: with 1 s, its next boot after a flash often lands in QDL
+OFF_MAX_V = 0.5  # what OBD-C drains to before that counts
 CONNECT_LOCK = "/tmp/ultimate_provisioning_connect.lock"
 # the DUT doesn't take power from the UP's aux port, which powers it as the USB host, or give power to it
 SETUP_POWER = "echo 1 | sudo tee /sys/class/power_supply/battery/input_suspend && echo sink | sudo tee /sys/class/dual_role_usb/otg_default/power_role"
@@ -265,6 +266,10 @@ class DUT:
     self.up.set_aux_power(False)
     st = time.monotonic()
     while (in_qdl() or gadget_serial()) and time.monotonic() - st < timeout:
+      time.sleep(0.1)
+    # one that hangs draws so little that the capacitors keep it on for ~7 s, and a DUT that wasn't off doesn't enter QDL
+    st = time.monotonic()
+    while self.up.read_obd_c_voltage() > OFF_MAX_V and time.monotonic() - st < timeout:
       time.sleep(0.1)
     time.sleep(POWER_OFF)
 
