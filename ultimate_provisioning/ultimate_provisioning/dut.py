@@ -146,8 +146,9 @@ class DUT:
 
   def reset(self) -> None:
     """Make the DUT as good as new for CI, like a fresh VM: openpilot master's AGNOS on slot a, which it boots, a fresh
-    /data, then prepare it for tests. Only the partitions of slot a that differ from master's are flashed, all of them if
-    the DUT can't tell or the first try fails. For the whole station, also UP.reset() first, see `up reset`."""
+    /data, then prepare it for tests. Only the partitions of slot a that differ from master's are flashed, slot b
+    too if its firmware is loaded from there, all of both if the DUT can't tell or the first try fails. For the whole
+    station, also UP.reset() first, see `up reset`."""
     try:
       self._reset()
     except NoPower:
@@ -158,7 +159,8 @@ class DUT:
 
   def _reset(self, check: bool = True) -> None:
     cmd, parts = flash.prepare()
-    stale, size, keys = {f"{n}_a" for n in parts}, None, None
+    # slot b too: a DUT that was switched to it still loads its firmware from there
+    stale, size, keys = {f"{n}_{s}" for n in parts for s in "ab"}, None, None
     if check and self.adb_online():
       out = self.shell(flash.check_script(parts), timeout=60)
       stale = {line.split()[1] for line in out.splitlines() if line.startswith("stale ")}
@@ -325,6 +327,20 @@ class DUT:
     self.enter_qdl()
     subprocess.run(cmd + [f"{n}={p}" for n, p in images.items()], timeout=1800, check=True)
     self.wait_for_boot(timeout)  # the first boot of a freshly flashed slot is slow
+    self.switch_to_slot_a()
+
+  def switch_to_slot_a(self) -> None:
+    """For a DUT that runs slot b or loads its firmware from there. abctl moves the partition types with the slot."""
+    # adb's output has the errors in it too
+    on_a = f'[ "$(abctl --boot_slot)" = _a ] && {flash.FIRMWARE_ON_A} && echo yes || true'
+    if not self.shell(on_a).endswith("yes"):
+      print("switching to slot a", flush=True)
+      out = self.shell("sudo abctl --set_active 0; sync")
+      if "lun as boot lun" not in out:  # its exit code is 0 when it fails too
+        raise RuntimeError(f"abctl didn't switch to slot a: {out}")
+      self.boot()
+      if not self.shell(on_a).endswith("yes"):
+        raise RuntimeError("the DUT didn't switch to slot a")
 
   def connect_script(self) -> str:
     """The DUT's side of connect(): its power from OBD-C only, adb kept on across reboots, the UP's ssh key authorized

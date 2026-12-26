@@ -26,6 +26,8 @@ MKFS = ["-b", str(BLOCK), "-i", "65536", "-E", "lazy_itable_init=1,nodiscard,roo
 MANIFEST_URL = "https://raw.githubusercontent.com/commaai/openpilot/master/openpilot/common/hardware/comma/{}"
 BUN_URL = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-linux-aarch64.zip"
 QDL_JS_COMMIT = "d1e0683d3f66c6cb49b8ba07b03887b99c12dae6"
+# whether the DUT loads its firmware from slot a, whatever slot is active: by abl's partition type
+FIRMWARE_ON_A = '[ "$(sudo blkid -p -s PART_ENTRY_TYPE -o value /dev/disk/by-partlabel/abl_a)" = bd6928a1-4ce0-a038-4f3a-1495e3eddffb ]'
 PROGRAMMER_URL = "https://raw.githubusercontent.com/commaai/flash/7dddd54b0d8d493d57486596affaacabac740630/src/QDL/programmer.bin"
 PROGRAMMER_HASH = "5e9d300470a8046c26657277b47ce0fc5de8c1168719b98311aeda0c3ce2e013"
 
@@ -86,8 +88,8 @@ def setup() -> tuple[Path, Path]:
 def prepare(*, fetch_images: bool = True) -> tuple[list[str], dict[str, dict]]:
   """Fetch everything for flashing into CACHE, and drop the cached images openpilot master no longer has.
 
-  Returns the command that, with <partition>=<image> arguments added, flashes those in QDL in one session, makes slot a
-  active and resets the DUT, and openpilot master's A/B partitions by name, each with its "path" in CACHE.
+  Returns the command that, with <partition>=<image> arguments added, flashes those in QDL in one session, makes a
+  slot active (see flash.js) and resets the DUT, and openpilot master's A/B partitions by name, each with its "path" in CACHE.
   """
   bun, qdl = setup()
   programmer = fetch(PROGRAMMER_URL, CACHE / f"programmer-{PROGRAMMER_HASH}.bin", PROGRAMMER_HASH)
@@ -130,8 +132,8 @@ def image_bytes(path: Path, start: int, end: int) -> bytes:
 
 def check_script(parts: dict[str, dict]) -> str:
   """What runs on the booted DUT to tell which partitions of slot a, the one reset boots, differ from openpilot master's,
-  and the facts a fresh /data needs. Prints "stale <partition>" (e.g. "stale boot_a") for each, then "userdata <size>" and
-  "keys <base64 of the setup keys>"."""
+  all of slot b's if it doesn't load its firmware from slot a, and the facts a fresh /data needs. Prints "stale <partition>" (e.g.
+  "stale boot_a") for each, then "userdata <size>" and "keys <base64 of the setup keys>"."""
   # an image's own hash, of as many bytes of the partition: the manifest's ondevice_hash doesn't match a correct flash
   # of every partition. system's superblock is enough, a read-only mount leaves it alone and any rw one changes it
   # (a write through the block device wouldn't, a deep check is for that). dsp isn't checked: its read-only mount
@@ -143,6 +145,7 @@ export -f one
 printf '{small}\n' | xargs -P8 -L1 bash -c 'one "$@"' one
 [ "$(sudo dd if=/dev/disk/by-partlabel/system_a bs=1024 skip=1 count=1 2>/dev/null | sha256sum | cut -c1-64)" = {sb} ] || echo "stale system_a"
 echo "stale dsp_a"
+{FIRMWARE_ON_A} || printf 'stale %s_b\n' {' '.join(parts)}
 echo "userdata $(sudo blockdev --getsize64 /dev/disk/by-partlabel/userdata)"
 echo "keys $(base64 -w0 /usr/comma/setup_keys)"
 """
