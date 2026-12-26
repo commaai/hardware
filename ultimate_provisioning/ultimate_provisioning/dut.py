@@ -43,7 +43,8 @@ exit "$rc"
 CLEANUP_TIMEOUT = STOP_TIMEOUT + 30
 QDL_STUCK = 10  # how long a booting DUT can be in QDL
 OBD_C_MIN_V = 10  # the OBD-C supply is ~15 V when on
-POWER_OFF = 3.0  # how long the DUT stays off after it is gone from USB: with 1 s, its next boot after a flash often lands in QDL
+POWER_OFF = 3.0  # how long the DUT stays off after it is gone from USB and drained: with 1 s, its next boot after a flash often lands in QDL
+OFF_MAX_V = 0.5  # what OBD-C drains to before that counts
 CONNECT_LOCK = "/tmp/ultimate_provisioning_connect.lock"
 # the DUT doesn't take power from the UP's aux port, which powers it as the USB host, or give power to it
 SETUP_POWER = "echo 1 | sudo tee /sys/class/power_supply/battery/input_suspend && echo sink | sudo tee /sys/class/dual_role_usb/otg_default/power_role"
@@ -260,9 +261,15 @@ class DUT:
   def _off(self, timeout: float = 15) -> None:
     """Off until it has reset. A DUT in QDL stays on USB for seconds after its power is cut, and one powered again
     before it's gone keeps its Sahara state, which once in error ("please reboot the device") fails every flash."""
-    self.off()
+    self.up.set_obd_c_power(False)
+    self.up.set_aux_host()  # also if a running DUT had made itself the host. changing the role powers the port again
+    self.up.set_aux_power(False)
     st = time.monotonic()
     while (in_qdl() or gadget_serial()) and time.monotonic() - st < timeout:
+      time.sleep(0.1)
+    # one that hangs draws so little that the capacitors keep it on for ~7 s, and a DUT that wasn't off doesn't enter QDL
+    st = time.monotonic()
+    while self.up.read_obd_c_voltage() > OFF_MAX_V and time.monotonic() - st < timeout:
       time.sleep(0.1)
     time.sleep(POWER_OFF)
 
@@ -282,7 +289,7 @@ class DUT:
 
   def boot(self, timeout: float = 120, tries: int = 3) -> None:
     """Power cycle it, with the UP as its USB host, and wait until it's up."""
-    # the DUT occasionally lands in QDL or doesn't come up, e.g. when coming from QDL or with the aux port in ufp mode
+    # the DUT occasionally lands in QDL or doesn't come up, e.g. when coming from QDL
     for i in range(tries):
       self.power_cycle()
       self.up.set_aux_host()
@@ -302,7 +309,6 @@ class DUT:
       self._off()
       # powered from the aux port alone, with the UP as its host, the DUT boots into QDL. a comma 3X boots normally
       # if OBD-C comes on before it's there, so wait for it, then power OBD-C too
-      self.up.set_aux_power(True)
       self.up.set_aux_host()
       st = time.monotonic()
       while not in_qdl() and time.monotonic() - st < 10:
