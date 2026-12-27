@@ -4,6 +4,7 @@ import glob
 import itertools
 import os
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -103,9 +104,10 @@ def stop_lte() -> bool:
   # it's for a comma device's modem, whose reset and boot GPIOs are the UP's SBU2 relay and ignition. with no modem it
   # never finishes, and pulls SBU2 low for 1s every 35s, which the DUT's panda sees as a harness or ignition change,
   # clearing its CAN queues. it starts again on every boot
-  if subprocess.run(["systemctl", "is-active", "-q", "lte"]).returncode != 0:
+  sv = shutil.which("sv")  # AGNOS 21 has runit instead of systemd
+  if subprocess.run("sudo sv status lte | grep -qE '^(run|finish):'" if sv else "systemctl is-active -q lte", shell=True).returncode != 0:
     return False
-  subprocess.run(["sudo", "systemctl", "stop", "lte"], check=True)
+  subprocess.run(["sudo", *(["sv", "-w", "15"] if sv else ["systemctl"]), "stop", "lte"], stdout=subprocess.DEVNULL, check=True)
   return True
 
 

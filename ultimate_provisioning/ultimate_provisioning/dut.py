@@ -46,9 +46,13 @@ OBD_C_MIN_V = 10  # the OBD-C supply is ~15 V when on
 POWER_OFF = 3.0  # how long the DUT stays off after it is gone from USB and drained: with 1 s, its next boot after a flash often lands in QDL
 OFF_MAX_V = 0.5  # what OBD-C drains to before that counts
 CONNECT_LOCK = "/tmp/ultimate_provisioning_connect.lock"
-# the DUT doesn't take power from the UP's aux port, which powers it as the USB host, or give power to it
-SETUP_POWER = "echo 1 | sudo tee /sys/class/power_supply/battery/input_suspend && echo sink | sudo tee /sys/class/dual_role_usb/otg_default/power_role"
+# the DUT doesn't take power from the UP's aux port, which powers it as the USB host, or give power to it.
+# its role is read-only until the USB PD negotiation is done, which can be a moment after adb is up
+SETUP_POWER = """echo 1 | sudo tee /sys/class/power_supply/battery/input_suspend &&
+timeout 10 bash -c 'until echo sink | sudo tee /sys/class/dual_role_usb/otg_default/power_role 2>/dev/null; do sleep 0.1; done'"""
 
+# AGNOS 21 has runit instead of systemd, both know start, stop and restart
+SERVICE = "sudo $(command -v sv || echo systemctl)"
 
 # every boot, in place of openpilot: ssh with the setup keys, not the GithubSshKeys param tests clear, from a bind mount
 # so the read-only system partition stays as flashed and a reset can tell it apart from one a test changed, and no power
@@ -58,21 +62,25 @@ sudo abctl --set_success
 if grep -q /data/params/d/GithubSshKeys /etc/ssh/sshd_config; then
   sed 's,/data/params/d/GithubSshKeys,/usr/comma/setup_keys,' /etc/ssh/sshd_config | sudo tee /run/up_sshd_config >/dev/null
   sudo mount --bind /run/up_sshd_config /etc/ssh/sshd_config
-  sudo systemctl mask --runtime --now ssh-param-watcher.path ssh-param-watcher.service
-  sudo systemctl restart ssh
+  if command -v sv >/dev/null; then
+    # it also starts adb
+    timeout 10 bash -c 'until grep -q . /config/usb_gadget/g1/UDC; do sleep 0.1; done' 2>/dev/null || true
+    sudo sv stop param_watcher
+  else sudo systemctl mask --runtime --now ssh-param-watcher.path ssh-param-watcher.service; fi
+  {SERVICE} restart ssh
 fi
-sudo systemctl stop power_monitor
+{SERVICE} stop power_monitor
 {SETUP_POWER}
 # hold the internal panda out of reset
 [ -d /sys/class/gpio/gpio49 ] || echo 49 | sudo tee /sys/class/gpio/export
 echo out | sudo tee /sys/class/gpio/gpio49/direction
 echo 1 | sudo tee /sys/class/gpio/gpio49/value
-systemctl is-active -q systemd-resolved || sudo systemctl start systemd-resolved
+command -v sv >/dev/null || systemctl is-active -q systemd-resolved || sudo systemctl start systemd-resolved
 """
 CONTINUE = f"""#!/usr/bin/env bash
 {SETUP}
 while true; do
-  if ! sudo systemctl is-active -q ssh; then sudo systemctl start ssh; fi
+  {SERVICE} start ssh || true
   sleep 5
 done
 """
@@ -249,7 +257,8 @@ class DUT:
       if time.monotonic() - st > timeout:
         raise TimeoutError(f"DUT didn't boot in {timeout}s, state={self.state().value}")
       time.sleep(1)
-    while self.shell("systemctl is-system-running", check=False).strip() not in ("running", "degraded"):
+    # AGNOS 21 only starts adb once everything else is set up
+    while self.shell("[ -e /run/service ] && echo running || systemctl is-system-running", check=False).strip() not in ("running", "degraded"):
       if time.monotonic() - st > timeout:
         raise TimeoutError(f"DUT didn't finish booting in {timeout}s")
       time.sleep(1)
@@ -364,16 +373,24 @@ sync
 # next to the DUT's usual keys, gone after a reboot. sshd for this boot, without turning on the SshEnabled setting
 grep -qxF {key} {AUTHORIZED_KEYS} 2>/dev/null || echo {key} >> {AUTHORIZED_KEYS}
 chmod 644 {AUTHORIZED_KEYS}
-systemctl is-active -q ssh || sudo systemctl start --no-block ssh
-# the first login starts comma's user manager, over a second: now, while the rest goes on
-sudo systemctl start --no-block user@1000.service
+if command -v sv >/dev/null; then sudo sv start ssh; else
+  systemctl is-active -q ssh || sudo systemctl start --no-block ssh
+  # the first login starts comma's user manager, over a second: now, while the rest goes on
+  sudo systemctl start --no-block user@1000.service
+fi
 # usually usb0, but the modem's cdc_ether can take that name. left alone if it's up, so open connections survive
 i=$(cat /config/usb_gadget/g1/functions/ncm.0/ifname)
 ip -4 -o addr show dev $i | grep -qF ' {DUT_IP}/30 ' || {{ sudo ip -4 addr flush dev $i && sudo ip addr add {DUT_IP}/30 dev $i; }}
 sudo ip link set $i up
 # the DUT's own connections (e.g. wifi) still take priority
 sudo ip route replace default via {HOST_IP} dev $i metric 1000
-sudo resolvectl dns $i 1.1.1.1 8.8.8.8
+if command -v resolvectl >/dev/null; then sudo resolvectl dns $i 1.1.1.1 8.8.8.8
+elif ! mountpoint -q /run/networkd/resolv.conf; then
+  # read-only over networkd's, which only has its own interfaces' servers and is written again every second
+  printf 'nameserver %s\\n' 1.1.1.1 8.8.8.8 | sudo tee /run/up_resolv.conf >/dev/null
+  sudo mkdir -p /run/networkd && sudo touch /run/networkd/resolv.conf
+  sudo mount -o bind,ro /run/up_resolv.conf /run/networkd/resolv.conf
+fi
 """
 
   def setup_testing(self) -> None:
