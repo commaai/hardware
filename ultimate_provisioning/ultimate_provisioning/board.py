@@ -194,8 +194,14 @@ class UP:
     """The UP is the USB host on the aux port, and powers it."""
     # a DUT that's off or a sink makes it the host. don't write dual_role_usb's mode while it is: a write as the port
     # attaches never returns, takes the file with it, and only a reboot of the UP brings them back
+    usbpd = "/sys/class/usbpd/usbpd0"
+    # but a DUT can swap the roles while the UP powers it, and they stay swapped once it's off: that needs a reconnect
+    reconnect = f"""cd {usbpd}; [ "$(echo $(cat contract current_pr current_dr))" = "explicit source ufp" ] || exit 0
+      echo reconnecting the aux port; echo dfp > /sys/class/dual_role_usb/otg_default/mode"""
     st = time.monotonic()
-    while (role := Path("/sys/class/usbpd/usbpd0/current_dr").read_text().strip()) != "dfp":
+    while (role := Path(usbpd, "current_dr").read_text().strip()) != "dfp":
+      if role == "ufp":
+        subprocess.run(["sudo", "sh", "-c", reconnect], timeout=timeout, check=True)
       if time.monotonic() - st > timeout:
         raise TimeoutError(f"the UP isn't the USB host on the aux port, its role is {role}")
       time.sleep(0.05)
