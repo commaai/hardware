@@ -4,6 +4,7 @@ import glob
 import itertools
 import os
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -103,9 +104,10 @@ def stop_lte() -> bool:
   # it's for a comma device's modem, whose reset and boot GPIOs are the UP's SBU2 relay and ignition. with no modem it
   # never finishes, and pulls SBU2 low for 1s every 35s, which the DUT's panda sees as a harness or ignition change,
   # clearing its CAN queues. it starts again on every boot
-  if subprocess.run(["systemctl", "is-active", "-q", "lte"]).returncode != 0:
+  sv = shutil.which("sv")  # AGNOS 21 has runit instead of systemd
+  if subprocess.run("sudo sv status lte | grep -qE '^(run|finish):'" if sv else "systemctl is-active -q lte", shell=True).returncode != 0:
     return False
-  subprocess.run(["sudo", "systemctl", "stop", "lte"], check=True)
+  subprocess.run(["sudo", *(["sv", "-w", "15"] if sv else ["systemctl"]), "stop", "lte"], stdout=subprocess.DEVNULL, check=True)
   return True
 
 
@@ -194,8 +196,14 @@ class UP:
     """The UP is the USB host on the aux port, and powers it."""
     # a DUT that's off or a sink makes it the host. don't write dual_role_usb's mode while it is: a write as the port
     # attaches never returns, takes the file with it, and only a reboot of the UP brings them back
+    usbpd = "/sys/class/usbpd/usbpd0"
+    # but a DUT can swap the roles while the UP powers it, and they stay swapped once it's off: that needs a reconnect
+    reconnect = f"""cd {usbpd}; [ "$(echo $(cat contract current_pr current_dr))" = "explicit source ufp" ] || exit 0
+      echo reconnecting the aux port; echo dfp > /sys/class/dual_role_usb/otg_default/mode"""
     st = time.monotonic()
-    while (role := Path("/sys/class/usbpd/usbpd0/current_dr").read_text().strip()) != "dfp":
+    while (role := Path(usbpd, "current_dr").read_text().strip()) != "dfp":
+      if role == "ufp":
+        subprocess.run(["sudo", "sh", "-c", reconnect], timeout=timeout, check=True)
       if time.monotonic() - st > timeout:
         raise TimeoutError(f"the UP isn't the USB host on the aux port, its role is {role}")
       time.sleep(0.05)
