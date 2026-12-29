@@ -64,7 +64,7 @@ pandas are designed for cars from 2008 and newer. [panda firmware]("https://gith
    <tr>
       <td>Buyable in shop</td>
       <td>
-        <a href="https://comma.ai/shop">Yes</a>
+        No
       </td>
    </tr>
    <tr>
@@ -157,7 +157,7 @@ pandas are designed for cars from 2008 and newer. [panda firmware]("https://gith
    <tr>
       <td>Buyable in shop</td>
       <td>
-        <a href="https://comma.ai/shop">Yes</a>
+        No
       </td>
    </tr>
    <tr>
